@@ -154,27 +154,41 @@ public class FtdiSerialDriver implements UsbSerialDriver {
 
         @Override
         public int read(final byte[] dest, int length, final int timeout) throws IOException {
-            if(length <= READ_HEADER_LENGTH) {
+            if (length <= READ_HEADER_LENGTH) {
                 throw new IllegalArgumentException("Read length too small");
-                // could allocate larger buffer, including space for 2 header bytes, but this would
-                // result in buffers not being 64 byte aligned any more, causing data loss at continuous
-                // data transfer at high baud rates when buffers are fully filled.
             }
             length = Math.min(length, dest.length);
-            int nread;
+            final int maxPacketSize = mReadEndpoint.getMaxPacketSize();
+            final byte[] pktBuf = new byte[maxPacketSize];
+            int destPos = 0;
             if (timeout != 0) {
                 long endTime = MonotonicClock.millis() + timeout;
                 do {
-                    nread = super.read(dest, length, Math.max(1, (int)(endTime - MonotonicClock.millis())), false);
-                } while (nread == READ_HEADER_LENGTH && MonotonicClock.millis() < endTime);
-                if(nread <= 0)
+                    int nread = super.read(pktBuf, maxPacketSize,
+                            Math.max(1, (int)(endTime - MonotonicClock.millis())), false);
+                    if (nread > READ_HEADER_LENGTH) {
+                        int dataLen = nread - READ_HEADER_LENGTH;
+                        if (destPos + dataLen <= length) {
+                            System.arraycopy(pktBuf, READ_HEADER_LENGTH, dest, destPos, dataLen);
+                            destPos += dataLen;
+                        }
+                    }
+                } while (destPos == 0 && MonotonicClock.millis() < endTime);
+                if (destPos == 0)
                     testConnection(MonotonicClock.millis() < endTime);
             } else {
                 do {
-                    nread = super.read(dest, length, timeout);
-                } while (nread == READ_HEADER_LENGTH);
+                    int nread = super.read(pktBuf, maxPacketSize, timeout);
+                    if (nread > READ_HEADER_LENGTH) {
+                        int dataLen = nread - READ_HEADER_LENGTH;
+                        if (destPos + dataLen <= length) {
+                            System.arraycopy(pktBuf, READ_HEADER_LENGTH, dest, destPos, dataLen);
+                            destPos += dataLen;
+                        }
+                    }
+                } while (destPos == 0);
             }
-            return readFilter(dest, nread);
+            return destPos;
         }
 
         protected int readFilter(byte[] buffer, int totalBytesRead) throws IOException {
